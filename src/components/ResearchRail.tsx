@@ -1,6 +1,20 @@
 import React, { useState } from 'react';
-import { Layers, Search, AlertCircle, Loader2, ChevronLeft, ChevronRight } from 'lucide-react';
-import type { MapLayerVisibility } from '../types/corridor.ts';
+import {
+  AlertCircle,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Layers,
+  Loader2,
+  Search,
+} from 'lucide-react';
+import type {
+  CorridorDossier,
+  MapLayerVisibility,
+  SupportedLanguage,
+} from '../types/corridor.ts';
+import { getMessages } from '../lib/i18n.ts';
 
 interface ResearchRailProps {
   initialCities: string;
@@ -10,6 +24,10 @@ interface ResearchRailProps {
   researchStage: string;
   researchError: string | null;
   activeLayers: MapLayerVisibility;
+  savedCorridors: CorridorDossier[];
+  activeCorridorId: string;
+  language: SupportedLanguage;
+  onSelectSavedCorridor: (corridor: CorridorDossier) => void;
   onToggleLayer: (key: keyof MapLayerVisibility) => void;
   onSubmitResearch: (params: {
     prompt: string;
@@ -21,17 +39,21 @@ interface ResearchRailProps {
   onToggleOpen: () => void;
 }
 
-const LAYER_OPTIONS: {
-  key: keyof MapLayerVisibility;
-  label: string;
-  swatchClass: string;
-}[] = [
-  { key: 'existingRoutes', label: 'Existing Roads & Rail', swatchClass: 'bg-emerald-600' },
-  { key: 'plannedProjects', label: 'Planned & Active Projects', swatchClass: 'bg-amber-600' },
-  { key: 'stations', label: 'Stations & Transit Hubs', swatchClass: 'bg-blue-600' },
-  { key: 'destinations', label: 'Tourism Destinations', swatchClass: 'bg-rose-600' },
-  { key: 'centralityHeatmap', label: 'Hub Centrality & Traffic', swatchClass: 'bg-rose-300' },
-  { key: 'reachRings', label: 'Valhalla Reach Rings', swatchClass: 'bg-slate-400' },
+const QUICK_GLOBAL_EXAMPLES = [
+  {
+    label: 'Banff – Calgary',
+    cities: 'Calgary, Canmore, Banff',
+    targetHub: 'Banff Train Station',
+    keywords: 'passenger rail, highway congestion, national park visitors',
+    prompt: 'Calgary to Banff passenger rail vs highway congestion and park visitors',
+  },
+  {
+    label: 'Florence – Siena',
+    cities: 'Florence, Empoli, Siena',
+    targetHub: 'Piazza del Campo, Siena',
+    keywords: 'regional rail doubling, overtourism, visitor figures',
+    prompt: 'Florence to Siena rail upgrades, travel times, and heritage tourism',
+  },
 ];
 
 export const ResearchRail: React.FC<ResearchRailProps> = ({
@@ -42,36 +64,53 @@ export const ResearchRail: React.FC<ResearchRailProps> = ({
   researchStage,
   researchError,
   activeLayers,
+  savedCorridors,
+  activeCorridorId,
+  language,
+  onSelectSavedCorridor,
   onToggleLayer,
   onSubmitResearch,
   isOpen,
   onToggleOpen,
 }) => {
-  const [cities, setCities] = useState(initialCities);
+  const msg = getMessages(language).rail;
+  const [primaryQuery, setPrimaryQuery] = useState(initialCities);
   const [targetHub, setTargetHub] = useState(initialTargetHub);
   const [keywords, setKeywords] = useState(initialKeywords);
-  const [prompt, setPrompt] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
 
   React.useEffect(() => {
-    setCities(initialCities);
+    setPrimaryQuery(initialCities);
     setTargetHub(initialTargetHub);
     setKeywords(initialKeywords);
     setValidationError(null);
   }, [initialCities, initialTargetHub, initialKeywords]);
 
+  const layerOptions: {
+    key: keyof MapLayerVisibility;
+    label: string;
+    swatchClass: string;
+  }[] = [
+    { key: 'existingRoutes', label: msg.layers.existingRoutes, swatchClass: 'bg-emerald-600' },
+    { key: 'plannedProjects', label: msg.layers.plannedProjects, swatchClass: 'bg-amber-600' },
+    { key: 'stations', label: msg.layers.stations, swatchClass: 'bg-blue-600' },
+    { key: 'destinations', label: msg.layers.destinations, swatchClass: 'bg-rose-600' },
+    { key: 'centralityHeatmap', label: msg.layers.centralityHeatmap, swatchClass: 'bg-rose-300' },
+    { key: 'reachRings', label: msg.layers.reachRings, swatchClass: 'bg-slate-400' },
+  ];
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cities.trim() && !targetHub.trim() && !prompt.trim()) {
-      setValidationError(
-        'Enter at least one city, central hub, or corridor prompt to start spatial research.'
-      );
+    const cleanedQuery = primaryQuery.trim();
+    if (!cleanedQuery && !targetHub.trim()) {
+      setValidationError(msg.validationError);
       return;
     }
     setValidationError(null);
     onSubmitResearch({
-      prompt: prompt.trim(),
-      cities: cities.trim(),
+      prompt: cleanedQuery,
+      cities: cleanedQuery.includes(',') ? cleanedQuery : cleanedQuery,
       targetHub: targetHub.trim(),
       keywords: keywords.trim(),
     });
@@ -83,11 +122,11 @@ export const ResearchRail: React.FC<ResearchRailProps> = ({
         <button
           type="button"
           onClick={onToggleOpen}
-          aria-label="Expand research and layers panel"
+          aria-label={msg.expandPanel}
           className="flex items-center gap-2 px-3 py-2 bg-white border border-slate-200 rounded-lg shadow-sm text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
         >
           <ChevronRight className="w-4 h-4" aria-hidden="true" />
-          <span>Research & Layers</span>
+          <span>{msg.title}</span>
         </button>
       </div>
     );
@@ -95,90 +134,96 @@ export const ResearchRail: React.FC<ResearchRailProps> = ({
 
   return (
     <aside
-      aria-label="Corridor research controls and map layers"
-      className="w-full lg:w-[340px] shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col lg:h-full lg:overflow-y-auto z-20"
+      aria-label={msg.title}
+      className="w-full lg:w-[320px] shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col lg:h-full lg:overflow-y-auto z-20"
     >
       <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
         <h2 className="font-display text-sm font-semibold text-slate-900">
-          Global Spatial Research
+          {msg.title}
         </h2>
         <button
           type="button"
           onClick={onToggleOpen}
-          aria-label="Collapse research and layers panel"
+          aria-label={msg.collapsePanel}
           className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
         >
           <ChevronLeft className="w-4 h-4" aria-hidden="true" />
         </button>
       </div>
 
-      <form onSubmit={handleSubmit} className="p-4 space-y-3.5 border-b border-slate-200">
+      {/* Simplified Intuitive Primary Search */}
+      <form onSubmit={handleSubmit} className="p-4 space-y-3 border-b border-slate-200">
         <div>
           <label
-            htmlFor="research-cities"
-            className="block text-xs font-medium text-slate-700 mb-1"
+            htmlFor="research-primary"
+            className="block text-xs font-medium text-slate-700 mb-1.5"
           >
-            Cities or Corridor
+            {msg.primaryLabel}
           </label>
-          <input
-            id="research-cities"
-            type="text"
-            value={cities}
-            onChange={(e) => setCities(e.target.value)}
-            placeholder="e.g. Kyoto, Uji, Nara, Osaka"
-            className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600"
-          />
+          <div className="relative">
+            <input
+              id="research-primary"
+              type="text"
+              value={primaryQuery}
+              onChange={(e) => setPrimaryQuery(e.target.value)}
+              placeholder={msg.primaryPlaceholder}
+              className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600"
+            />
+          </div>
         </div>
 
+        {/* Progressive Disclosure for Hub & Keywords */}
         <div>
-          <label
-            htmlFor="research-hub"
-            className="block text-xs font-medium text-slate-700 mb-1"
+          <button
+            type="button"
+            aria-expanded={showAdvanced}
+            onClick={() => setShowAdvanced((s) => !s)}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
           >
-            Central Destination / Target Hub
-          </label>
-          <input
-            id="research-hub"
-            type="text"
-            value={targetHub}
-            onChange={(e) => setTargetHub(e.target.value)}
-            placeholder="e.g. Sintra Historic Centre"
-            className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600"
-          />
-        </div>
+            {showAdvanced ? (
+              <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>{msg.refineToggle}</span>
+          </button>
 
-        <div>
-          <label
-            htmlFor="research-keywords"
-            className="block text-xs font-medium text-slate-700 mb-1"
-          >
-            Research Keywords
-          </label>
-          <input
-            id="research-keywords"
-            type="text"
-            value={keywords}
-            onChange={(e) => setKeywords(e.target.value)}
-            placeholder="e.g. rail expansion, congestion, visitor numbers"
-            className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600"
-          />
-        </div>
-
-        <div>
-          <label
-            htmlFor="research-prompt"
-            className="block text-xs font-medium text-slate-700 mb-1"
-          >
-            Natural-Language Brief (Optional)
-          </label>
-          <textarea
-            id="research-prompt"
-            rows={2}
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            placeholder="e.g. Compare planned rail upgrades vs current road congestion and tourism pressure"
-            className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600 resize-none"
-          />
+          {showAdvanced && (
+            <div className="mt-2.5 space-y-2.5 pt-2.5 border-t border-slate-100">
+              <div>
+                <label
+                  htmlFor="research-hub"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  {msg.hubLabel}
+                </label>
+                <input
+                  id="research-hub"
+                  type="text"
+                  value={targetHub}
+                  onChange={(e) => setTargetHub(e.target.value)}
+                  placeholder={msg.hubPlaceholder}
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="research-keywords"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  {msg.keywordsLabel}
+                </label>
+                <input
+                  id="research-keywords"
+                  type="text"
+                  value={keywords}
+                  onChange={(e) => setKeywords(e.target.value)}
+                  placeholder={msg.keywordsPlaceholder}
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         {(validationError || researchError) && (
@@ -199,26 +244,70 @@ export const ResearchRail: React.FC<ResearchRailProps> = ({
           {isResearching ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              <span>{researchStage || 'Researching Corridor...'}</span>
+              <span>{researchStage || msg.searchingStage}</span>
             </>
           ) : (
             <>
               <Search className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Run Spatial Research</span>
+              <span>{msg.submitButton}</span>
             </>
           )}
         </button>
+
+        <div className="pt-0.5 flex flex-wrap items-center gap-2">
+          <span className="text-[11px] text-slate-500">{msg.trySampleLabel}</span>
+          {QUICK_GLOBAL_EXAMPLES.map((ex) => (
+            <button
+              key={ex.label}
+              type="button"
+              disabled={isResearching}
+              onClick={() => {
+                setPrimaryQuery(ex.cities);
+                setTargetHub(ex.targetHub);
+                setKeywords(ex.keywords);
+                setValidationError(null);
+              }}
+              className="text-[11px] font-medium text-blue-700 hover:text-blue-900 hover:underline cursor-pointer"
+            >
+              {ex.label}
+            </button>
+          ))}
+        </div>
       </form>
 
-      {/* Map Layers Panel */}
-      <div className="p-4 space-y-3">
+      {savedCorridors.length > 0 && (
+        <div className="p-4 border-b border-slate-200 space-y-2">
+          <div className="text-xs font-semibold text-slate-900">
+            {msg.savedCorridors} ({savedCorridors.length})
+          </div>
+          <div className="space-y-1">
+            {savedCorridors.map((sc) => (
+              <button
+                key={sc.id}
+                type="button"
+                onClick={() => onSelectSavedCorridor(sc)}
+                className={`w-full text-left px-2.5 py-1.5 rounded-md text-xs transition-colors truncate cursor-pointer ${
+                  sc.id === activeCorridorId
+                    ? 'bg-blue-50 text-blue-900 font-semibold'
+                    : 'text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {sc.title}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Clean Plain-Language Map Layers */}
+      <div className="p-4 space-y-2.5">
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
           <Layers className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-          <span>MapLibre Layers</span>
+          <span>{msg.mapLayersTitle}</span>
         </div>
 
-        <div className="space-y-1.5">
-          {LAYER_OPTIONS.map((layer) => {
+        <div className="space-y-1">
+          {layerOptions.map((layer) => {
             const checked = activeLayers[layer.key];
             return (
               <label
@@ -242,16 +331,6 @@ export const ResearchRail: React.FC<ResearchRailProps> = ({
             );
           })}
         </div>
-      </div>
-
-      {/* Spatial & Research Stack Provenance */}
-      <div className="mt-auto p-4 border-t border-slate-200 bg-slate-50/70">
-        <p className="text-xs font-semibold text-slate-700 mb-1.5">
-          Open Spatial & AI Pipeline
-        </p>
-        <p className="text-xs text-slate-500 leading-relaxed">
-          Combines SearXNG / open-web extraction, OSM Overpass & Overture-compatible geometry, Valhalla routing reach rings, and Gemini synthesis.
-        </p>
       </div>
     </aside>
   );

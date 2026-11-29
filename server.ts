@@ -16,7 +16,7 @@ import {
   parsePromptLowLatency,
   structureAndSynthesizeCorridor,
 } from './server/aiLayer.ts';
-import type { ChatMessage, CorridorDossier } from './src/types/corridor.ts';
+import type { ChatMessage, CorridorDossier, SupportedLanguage } from './src/types/corridor.ts';
 
 dotenv.config();
 
@@ -49,11 +49,12 @@ app.get('/api/presets', (_req, res) => {
 
 app.post('/api/research', async (req, res) => {
   try {
-    const { prompt, cities, targetHub, keywords } = req.body as {
+    const { prompt, cities, targetHub, keywords, language = 'en' } = req.body as {
       prompt?: string;
       cities?: string;
       targetHub?: string;
       keywords?: string;
+      language?: SupportedLanguage;
     };
 
     if (!prompt?.trim() && !cities?.trim() && !targetHub?.trim()) {
@@ -69,6 +70,7 @@ app.post('/api/research', async (req, res) => {
       cities,
       targetHub,
       keywords,
+      language,
     });
 
     // 2. Geocode cities & target hub worldwide via Nominatim + run Open Web Search in parallel
@@ -77,8 +79,8 @@ app.post('/api/research', async (req, res) => {
     );
 
     const [geocoded, webResult, groundedResult] = await Promise.all([
-      geocodeEntities(geocodeTargets),
-      searchOpenWeb(intent.searchQueries),
+      geocodeEntities(geocodeTargets, language),
+      searchOpenWeb(intent.searchQueries, language),
       gatherSearchGroundedNotes(intent),
     ]);
 
@@ -107,6 +109,7 @@ app.post('/api/research', async (req, res) => {
     // 4. Structure + High-Thinking Synthesis via gemini-4-hydrogen
     const dossier = await structureAndSynthesizeCorridor({
       intent,
+      language,
       geocoded,
       overpassStations: overpassData.stations,
       overpassDestinations: overpassData.destinations,
@@ -131,11 +134,12 @@ app.post('/api/research', async (req, res) => {
 
 app.post('/api/chat', async (req, res) => {
   try {
-    const { messages, corridor, selectedYear, fastMode } = req.body as {
+    const { messages, corridor, selectedYear, fastMode, language = 'en' } = req.body as {
       messages?: ChatMessage[];
       corridor?: CorridorDossier;
       selectedYear?: number;
       fastMode?: boolean;
+      language?: SupportedLanguage;
     };
 
     if (!messages || messages.length === 0 || !corridor) {
@@ -150,6 +154,7 @@ app.post('/api/chat', async (req, res) => {
       corridor,
       selectedYear: selectedYear ?? corridor.defaultYear,
       fastMode: Boolean(fastMode),
+      language,
     });
 
     res.json(result);

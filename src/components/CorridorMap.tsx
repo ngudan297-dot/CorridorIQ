@@ -4,10 +4,14 @@ import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&ur
 import { Maximize2, Minus, Plus } from 'lucide-react';
 import type {
   CorridorDossier,
+  CorridorPhaseStatus,
   MapLayerVisibility,
   MapViewportBounds,
+  SupportedLanguage,
+  TransportMode,
 } from '../types/corridor.ts';
 import type { YearFilteredCorridor } from '../lib/geospatial.ts';
+import { getMessages, translateMode, translateStatus } from '../lib/i18n.ts';
 
 maplibregl.setWorkerUrl(maplibreWorkerUrl);
 
@@ -15,6 +19,8 @@ interface CorridorMapProps {
   corridor: CorridorDossier;
   filtered: YearFilteredCorridor;
   activeLayers: MapLayerVisibility;
+  focusCoord: { coordinates: [number, number]; label: string; nonce: number } | null;
+  language: SupportedLanguage;
   onBoundsChange: (bounds: MapViewportBounds) => void;
 }
 
@@ -56,8 +62,11 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
   corridor,
   filtered,
   activeLayers,
+  focusCoord,
+  language,
   onBoundsChange,
 }) => {
+  const msg = getMessages(language).map;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
@@ -67,6 +76,8 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
 
   const onBoundsChangeRef = useRef(onBoundsChange);
   onBoundsChangeRef.current = onBoundsChange;
+  const languageRef = useRef<SupportedLanguage>(language);
+  languageRef.current = language;
 
   // Mount MapLibre instance once
   useEffect(() => {
@@ -254,8 +265,9 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
         sourceUrl?: string
       ) => {
         popupRef.current?.remove();
+        const activeMsg = getMessages(languageRef.current).map;
         const linkHtml = sourceUrl
-          ? `<a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:6px;font-size:11px;font-weight:600;color:#2563eb;text-decoration:underline;">View Citation Source</a>`
+          ? `<a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:6px;font-size:11px;font-weight:600;color:#2563eb;text-decoration:underline;">${escapeHtml(activeMsg.viewCitation)}</a>`
           : '';
         popupRef.current = new maplibregl.Popup({ offset: 12, maxWidth: '280px' })
           .setLngLat(lngLat)
@@ -296,10 +308,11 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
         const feat = e.features?.[0];
         if (!feat || feat.geometry.type !== 'Point') return;
         const p = feat.properties ?? {};
+        const activeMsg = getMessages(languageRef.current).map;
         showPopup(
           feat.geometry.coordinates as [number, number],
           String(p.name ?? 'Station'),
-          `Hub Centrality ${p.centralityScore ?? '—'} · Traffic ${p.trafficIntensity ?? '—'}`,
+          `${activeMsg.centralityLabel} ${p.centralityScore ?? '—'} · ${activeMsg.trafficLabel} ${p.trafficIntensity ?? '—'}`,
           String(p.trafficNote ?? ''),
           p.primarySourceUrl ? String(p.primarySourceUrl) : undefined
         );
@@ -322,13 +335,21 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
         const feat = e.features?.[0];
         if (!feat) return;
         const p = feat.properties ?? {};
+        const lang = languageRef.current;
+        const activeMsg = getMessages(lang).map;
+        const modeLabel = translateMode(
+          (p.mode as TransportMode) || 'rail',
+          lang
+        );
+        const statusLabel = translateStatus(
+          (p.effectiveStatus as CorridorPhaseStatus) || 'planned',
+          lang
+        );
         showPopup(
           e.lngLat,
           String(p.name ?? 'Corridor'),
-          `${String(p.mode ?? '').replace('_', ' ')} · ${String(
-            p.effectiveStatus ?? ''
-          ).replace('_', ' ')} (${p.openingYear ?? ''})`,
-          `${p.summary ?? ''} Travel time: ${p.activeTravelMin ?? '—'} min (${p.distanceKm ?? '—'} km).`,
+          `${modeLabel} · ${statusLabel} (${p.openingYear ?? ''})`,
+          `${p.summary ?? ''} ${activeMsg.travelTimeLabel}: ${p.activeTravelMin ?? '—'} min (${p.distanceKm ?? '—'} km).`,
           p.primarySourceUrl ? String(p.primarySourceUrl) : undefined
         );
       };
@@ -380,6 +401,26 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
       { padding: 54, duration: 650 }
     );
   }, [corridor.id, corridor.bbox, mapReady]);
+
+  // Smooth fly-to when user clicks a project, station, or destination in the drawer
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || !focusCoord) return;
+    map.flyTo({
+      center: focusCoord.coordinates,
+      zoom: Math.max(map.getZoom(), 12.5),
+      duration: 650,
+    });
+    popupRef.current?.remove();
+    popupRef.current = new maplibregl.Popup({ offset: 12, maxWidth: '240px' })
+      .setLngLat(focusCoord.coordinates)
+      .setHTML(
+        `<div style="padding:8px 10px;font-size:12px;font-weight:600;color:#0f172a;">${escapeHtml(
+          focusCoord.label
+        )}</div>`
+      )
+      .addTo(map);
+  }, [focusCoord, mapReady]);
 
   // Sync filtered GeoJSON layers & markers whenever year or layer toggles change
   useEffect(() => {
@@ -521,15 +562,31 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
     setVis('layer-stations-circle', activeLayers.stations);
     setVis('layer-destinations-circle', activeLayers.destinations);
 
-    // Refresh clean HTML label markers (no external glyph PBF needed)
+    // Refresh clean HTML label markers with spatial collision filtering so dense clusters stay readable
     markersRef.current.forEach((m) => m.remove());
     markersRef.current = [];
 
+    const placedCoords: [number, number][] = [];
+    const spanLng = Math.max(0.05, corridor.bbox[2] - corridor.bbox[0]);
+    const spanLat = Math.max(0.05, corridor.bbox[3] - corridor.bbox[1]);
+    const isClearOfPlaced = (coord: [number, number]) =>
+      placedCoords.every(
+        (p) =>
+          Math.abs(p[0] - coord[0]) / spanLng > 0.16 ||
+          Math.abs(p[1] - coord[1]) / spanLat > 0.12
+      );
+
     if (activeLayers.stations) {
-      for (const st of filtered.activeStations.filter((s) => s.kind === 'hub')) {
+      const sortedHubs = [...filtered.activeStations]
+        .filter((s) => s.kind === 'hub')
+        .sort((a, b) => b.centralityScore - a.centralityScore);
+
+      for (const st of sortedHubs) {
+        if (!isClearOfPlaced(st.coordinates)) continue;
+        placedCoords.push(st.coordinates);
         const el = document.createElement('div');
         el.className =
-          'pointer-events-none px-1.5 py-0.5 rounded bg-white/92 border border-slate-300 text-[10px] font-semibold text-slate-800 shadow-xs whitespace-nowrap';
+          'pointer-events-none px-1.5 py-0.5 rounded bg-white/95 border border-slate-300 text-[10px] font-semibold text-slate-800 shadow-xs whitespace-nowrap max-w-[165px] truncate';
         el.textContent = st.name;
         const marker = new maplibregl.Marker({
           element: el,
@@ -543,10 +600,12 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
     }
 
     if (activeLayers.destinations) {
-      for (const dest of filtered.activeDestinations.slice(0, 3)) {
+      for (const dest of filtered.activeDestinations.slice(0, 4)) {
+        if (!isClearOfPlaced(dest.coordinates)) continue;
+        placedCoords.push(dest.coordinates);
         const el = document.createElement('div');
         el.className =
-          'pointer-events-none px-1.5 py-0.5 rounded bg-rose-50/95 border border-rose-200 text-[10px] font-semibold text-rose-900 shadow-xs whitespace-nowrap';
+          'pointer-events-none px-1.5 py-0.5 rounded bg-rose-50/95 border border-rose-200 text-[10px] font-semibold text-rose-900 shadow-xs whitespace-nowrap max-w-[165px] truncate';
         el.textContent = dest.name;
         const marker = new maplibregl.Marker({
           element: el,
@@ -590,10 +649,12 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
             {corridor.title}
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-0.5">
-            <span>Target Hub: {corridor.targetHub}</span>
+            <span>
+              {msg.targetHub}: {corridor.targetHub}
+            </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono">
-              {filtered.activeProjects.length} Active Lines
+              {filtered.activeProjects.length} {msg.activeLines}
             </span>
             {cursorCoord && (
               <>
@@ -609,23 +670,23 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
         <div className="pointer-events-auto hidden sm:flex items-center gap-3.5 bg-white/92 backdrop-blur-sm border border-slate-200 rounded-lg px-3 py-1.5 text-[11px] text-slate-700 shadow-xs whitespace-nowrap">
           <span className="flex items-center gap-1.5">
             <span className="w-3 h-0.5 bg-emerald-600 inline-block" />
-            <span>Existing Rail</span>
+            <span>{msg.legend.existing}</span>
           </span>
           <span className="flex items-center gap-1.5">
             <span className="w-3 h-0.5 border-t-2 border-dashed border-amber-600 inline-block" />
-            <span>Construction</span>
+            <span>{msg.legend.building}</span>
           </span>
           <span className="flex items-center gap-1.5">
             <span className="w-3 h-0.5 border-t-2 border-dashed border-blue-600 inline-block" />
-            <span>Planned</span>
+            <span>{msg.legend.planned}</span>
           </span>
           <span className="flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-blue-600 inline-block" />
-            <span>Station</span>
+            <span>{msg.legend.station}</span>
           </span>
           <span className="flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-rose-600 inline-block" />
-            <span>Destination</span>
+            <span>{msg.legend.attraction}</span>
           </span>
         </div>
       </div>
@@ -635,7 +696,7 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
         <button
           type="button"
           onClick={() => mapRef.current?.zoomIn()}
-          aria-label="Zoom in map"
+          aria-label={msg.zoomIn}
           className="w-9 h-9 bg-white border border-slate-200 rounded-lg shadow-xs flex items-center justify-center text-slate-700 hover:bg-slate-50 cursor-pointer"
         >
           <Plus className="w-4 h-4" aria-hidden="true" />
@@ -643,7 +704,7 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
         <button
           type="button"
           onClick={() => mapRef.current?.zoomOut()}
-          aria-label="Zoom out map"
+          aria-label={msg.zoomOut}
           className="w-9 h-9 bg-white border border-slate-200 rounded-lg shadow-xs flex items-center justify-center text-slate-700 hover:bg-slate-50 cursor-pointer"
         >
           <Minus className="w-4 h-4" aria-hidden="true" />
@@ -651,7 +712,7 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
         <button
           type="button"
           onClick={handleFitBounds}
-          aria-label="Fit map to corridor bounds"
+          aria-label={msg.resetView}
           className="w-9 h-9 bg-white border border-slate-200 rounded-lg shadow-xs flex items-center justify-center text-slate-700 hover:bg-slate-50 cursor-pointer"
         >
           <Maximize2 className="w-4 h-4" aria-hidden="true" />

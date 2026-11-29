@@ -4,9 +4,11 @@ import type {
   ReachRing,
   SourceCitation,
   StationNode,
+  SupportedLanguage,
   TourismDestination,
   TravelTimeComparison,
 } from '../types/corridor.ts';
+import { translateStatus } from './i18n.ts';
 import {
   computeBoundingBox,
   createReachRingPolygon,
@@ -66,7 +68,9 @@ export async function runServerlessResearchFallback(params: {
   cities: string;
   targetHub: string;
   keywords: string;
+  language?: SupportedLanguage;
 }): Promise<CorridorDossier> {
+  const lang: SupportedLanguage = params.language ?? 'en';
   const extractionTimestamp = new Date().toISOString();
   const rawPlaces = [
     ...params.cities
@@ -87,7 +91,7 @@ export async function runServerlessResearchFallback(params: {
       const res = await fetch(
         `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
           place
-        )}&limit=1`
+        )}&limit=1&accept-language=${encodeURIComponent(lang)},en;q=0.8`
       );
       if (res.ok) {
         const arr = (await res.json()) as { lon: string; lat: string }[];
@@ -114,55 +118,61 @@ export async function runServerlessResearchFallback(params: {
   const hubCoord = geocoded[geocoded.length - 1].coords;
   const hubName = params.targetHub.trim() || geocoded[geocoded.length - 1].name;
 
-  // 2. Wikipedia open search + page extracts for timelines & visitor metrics
+  // 2. Wikipedia open search + page extracts (selected language first, English fallback if needed)
   const citations: SourceCitation[] = [];
   const extractedTexts: string[] = [];
   const searchTopic = `${uniquePlaces.slice(0, 2).join(' ')} ${params.keywords || 'rail transit tourism visitors'}`;
-  try {
-    const wikiRes = await fetch(
-      `https://en.wikipedia.org/w/api.php?origin=*&action=query&list=search&srsearch=${encodeURIComponent(
-        searchTopic
-      )}&format=json&srlimit=4`
-    );
-    if (wikiRes.ok) {
-      const data = (await wikiRes.json()) as {
-        query?: { search?: { title: string; snippet: string }[] };
-      };
-      const titles = (data.query?.search ?? []).map((s) => s.title);
-      for (const [idx, item] of (data.query?.search ?? []).entries()) {
-        const clean = item.snippet.replace(/<[^>]+>/g, '').trim();
-        citations.push({
-          id: `wiki-${idx}-${Date.now()}`,
-          title: `${item.title} — Wikipedia`,
-          url: `https://en.wikipedia.org/wiki/${encodeURIComponent(
+  const wikiLangs = lang === 'en' ? ['en'] : [lang, 'en'];
+  for (const wikiLang of wikiLangs) {
+    if (citations.length >= 3) break;
+    try {
+      const wikiRes = await fetch(
+        `https://${wikiLang}.wikipedia.org/w/api.php?origin=*&action=query&list=search&srsearch=${encodeURIComponent(
+          searchTopic
+        )}&format=json&srlimit=4`
+      );
+      if (wikiRes.ok) {
+        const data = (await wikiRes.json()) as {
+          query?: { search?: { title: string; snippet: string }[] };
+        };
+        const titles = (data.query?.search ?? []).map((s) => s.title);
+        for (const [idx, item] of (data.query?.search ?? []).entries()) {
+          const url = `https://${wikiLang}.wikipedia.org/wiki/${encodeURIComponent(
             item.title.replace(/ /g, '_')
-          )}`,
-          domain: 'en.wikipedia.org',
-          snippet: clean,
-          extractionTimestamp,
-          engine: 'crawl4ai',
-        });
-        extractedTexts.push(clean);
-      }
+          )}`;
+          if (citations.some((c) => c.url === url)) continue;
+          const clean = item.snippet.replace(/<[^>]+>/g, '').trim();
+          citations.push({
+            id: `wiki-${wikiLang}-${idx}-${Date.now()}`,
+            title: `${item.title} — Wikipedia (${wikiLang.toUpperCase()})`,
+            url,
+            domain: `${wikiLang}.wikipedia.org`,
+            snippet: clean,
+            extractionTimestamp,
+            engine: 'crawl4ai',
+          });
+          extractedTexts.push(clean);
+        }
 
-      if (titles.length > 0) {
-        const extractRes = await fetch(
-          `https://en.wikipedia.org/w/api.php?origin=*&action=query&prop=extracts&exintro=true&explaintext=true&titles=${encodeURIComponent(
-            titles.slice(0, 3).join('|')
-          )}&format=json`
-        );
-        if (extractRes.ok) {
-          const exData = (await extractRes.json()) as {
-            query?: { pages?: Record<string, { extract?: string }> };
-          };
-          for (const page of Object.values(exData.query?.pages ?? {})) {
-            if (page.extract) extractedTexts.push(page.extract);
+        if (titles.length > 0) {
+          const extractRes = await fetch(
+            `https://${wikiLang}.wikipedia.org/w/api.php?origin=*&action=query&prop=extracts&exintro=true&explaintext=true&titles=${encodeURIComponent(
+              titles.slice(0, 3).join('|')
+            )}&format=json`
+          );
+          if (extractRes.ok) {
+            const exData = (await extractRes.json()) as {
+              query?: { pages?: Record<string, { extract?: string }> };
+            };
+            for (const page of Object.values(exData.query?.pages ?? {})) {
+              if (page.extract) extractedTexts.push(page.extract);
+            }
           }
         }
       }
+    } catch {
+      // Keep fallback below
     }
-  } catch {
-    // Keep OSM fallback citation below
   }
 
   if (citations.length === 0) {
@@ -531,34 +541,86 @@ export function buildServerlessChatReply(params: {
   question: string;
   corridor: CorridorDossier;
   selectedYear: number;
+  language?: SupportedLanguage;
 }): string {
-  const { question, corridor, selectedYear } = params;
+  const { question, corridor, selectedYear, language = 'en' } = params;
   const filtered = filterCorridorByYear(corridor, selectedYear);
   const q = question.toLowerCase();
 
-  if (q.includes('congestion') || q.includes('traffic') || q.includes('hub')) {
+  const isCongestionQ =
+    q.includes('congestion') ||
+    q.includes('traffic') ||
+    q.includes('hub') ||
+    q.includes('congest') ||
+    q.includes('stau') ||
+    q.includes('混雑') ||
+    q.includes('拥堵');
+
+  if (isCongestionQ) {
     const busiest = [...filtered.activeStations].sort(
       (a, b) => b.trafficIntensity - a.trafficIntensity
     )[0];
     if (busiest) {
-      return `In ${corridor.title} (${selectedYear}), ${busiest.name} shows the highest traffic intensity (${busiest.trafficIntensity}/100, centrality ${busiest.centralityScore}/100): ${busiest.trafficNote}`;
+      const templates: Record<SupportedLanguage, string> = {
+        en: `In ${corridor.title} (${selectedYear}), ${busiest.name} has the highest traffic intensity (${busiest.trafficIntensity}/100, centrality ${busiest.centralityScore}/100): ${busiest.trafficNote}`,
+        es: `En ${corridor.title} (${selectedYear}), ${busiest.name} presenta la mayor congestión (${busiest.trafficIntensity}/100, centralidad ${busiest.centralityScore}/100): ${busiest.trafficNote}`,
+        fr: `Dans ${corridor.title} (${selectedYear}), ${busiest.name} affiche la plus forte intensité de trafic (${busiest.trafficIntensity}/100, centralité ${busiest.centralityScore}/100) : ${busiest.trafficNote}`,
+        pt: `Em ${corridor.title} (${selectedYear}), ${busiest.name} regista a maior intensidade de tráfego (${busiest.trafficIntensity}/100, centralidade ${busiest.centralityScore}/100): ${busiest.trafficNote}`,
+        de: `In ${corridor.title} (${selectedYear}) weist ${busiest.name} die höchste Verkehrsbelastung auf (${busiest.trafficIntensity}/100, Zentralität ${busiest.centralityScore}/100): ${busiest.trafficNote}`,
+        it: `In ${corridor.title} (${selectedYear}), ${busiest.name} registra la maggiore intensità di traffico (${busiest.trafficIntensity}/100, centralità ${busiest.centralityScore}/100): ${busiest.trafficNote}`,
+        ja: `${selectedYear}年の「${corridor.title}」では、${busiest.name} の混雑度が最も高く（交通強度 ${busiest.trafficIntensity}/100、中心性 ${busiest.centralityScore}/100）、次の通りです：${busiest.trafficNote}`,
+        zh: `在 ${selectedYear} 年的“${corridor.title}”中，${busiest.name} 交通强度最高（${busiest.trafficIntensity}/100，中心度 ${busiest.centralityScore}/100）：${busiest.trafficNote}`,
+      };
+      return templates[language];
     }
   }
 
-  if (q.includes('visitor') || q.includes('tourism') || q.includes('overtourism')) {
+  const isVisitorQ =
+    q.includes('visitor') ||
+    q.includes('tourism') ||
+    q.includes('overtourism') ||
+    q.includes('visitante') ||
+    q.includes('visiteur') ||
+    q.includes('besucher') ||
+    q.includes('visitator') ||
+    q.includes('観光') ||
+    q.includes('游客');
+
+  if (isVisitorQ) {
     const destLines = filtered.activeDestinations
       .slice(0, 3)
       .map((d) => `• ${d.name}: ${d.annualVisitorsQuoted} (${d.visitorQuote})`)
       .join('\n');
-    return `Tourism metrics for ${corridor.title}:\n${destLines}`;
+    const headers: Record<SupportedLanguage, string> = {
+      en: `Visitor metrics for ${corridor.title}:`,
+      es: `Cifras de visitantes para ${corridor.title}:`,
+      fr: `Données de fréquentation pour ${corridor.title} :`,
+      pt: `Números de visitantes para ${corridor.title}:`,
+      de: `Besucherzahlen für ${corridor.title}:`,
+      it: `Dati sui visitatori per ${corridor.title}:`,
+      ja: `${corridor.title} の観光・来場者数データ：`,
+      zh: `${corridor.title} 的游客客流数据：`,
+    };
+    return `${headers[language]}\n${destLines}`;
   }
 
   const projLines = filtered.activeProjects
     .map(
       (p) =>
-        `• ${p.name} [${p.effectiveStatus.replace('_', ' ')}] — ${p.activeTravelMin} min (${p.distanceKm} km, opens ${p.openingYear})`
+        `• ${p.name} [${translateStatus(p.effectiveStatus, language)}] — ${p.activeTravelMin} min (${p.distanceKm} km, ${p.openingYear})`
     )
     .join('\n');
 
-  return `Grounded summary for ${corridor.title} in ${selectedYear}:\n${corridor.aiSummary}\n\nActive developments:\n${projLines}`;
+  const summaryHeaders: Record<SupportedLanguage, string> = {
+    en: `Summary for ${corridor.title} (${selectedYear}):`,
+    es: `Resumen de ${corridor.title} (${selectedYear}):`,
+    fr: `Synthèse pour ${corridor.title} (${selectedYear}) :`,
+    pt: `Resumo de ${corridor.title} (${selectedYear}):`,
+    de: `Überblick für ${corridor.title} (${selectedYear}):`,
+    it: `Riepilogo per ${corridor.title} (${selectedYear}):`,
+    ja: `${corridor.title}（${selectedYear}年）の要約：`,
+    zh: `${corridor.title}（${selectedYear}年）概览：`,
+  };
+
+  return `${summaryHeaders[language]}\n${corridor.aiSummary}\n\n${projLines}`;
 }

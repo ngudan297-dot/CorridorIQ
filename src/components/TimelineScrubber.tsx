@@ -1,5 +1,7 @@
 import React from 'react';
 import { Play, Pause, RotateCcw } from 'lucide-react';
+import type { SupportedLanguage } from '../types/corridor.ts';
+import { getMessages } from '../lib/i18n.ts';
 
 interface TimelineScrubberProps {
   minYear: number;
@@ -7,6 +9,7 @@ interface TimelineScrubberProps {
   selectedYear: number;
   defaultYear: number;
   onChangeYear: (year: number) => void;
+  language: SupportedLanguage;
   counts: {
     operational: number;
     underConstruction: number;
@@ -21,9 +24,11 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
   selectedYear,
   defaultYear,
   onChangeYear,
+  language,
   counts,
 }) => {
   const [playing, setPlaying] = React.useState(false);
+  const msg = getMessages(language).timeline;
 
   React.useEffect(() => {
     if (!playing) return;
@@ -48,9 +53,17 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
       .sort((a, b) => a - b);
   }, [minYear, maxYear]);
 
+  const progressPct = Math.max(
+    0,
+    Math.min(
+      100,
+      ((selectedYear - minYear) / Math.max(1, maxYear - minYear)) * 100
+    )
+  );
+
   return (
     <section
-      aria-label="Project timeline scrubber"
+      aria-label={msg.sliderAria}
       className="bg-white/95 backdrop-blur-sm border border-slate-200 rounded-xl shadow-md px-4 py-3 w-full max-w-2xl"
     >
       <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
@@ -58,7 +71,7 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
           <button
             type="button"
             onClick={() => setPlaying((p) => !p)}
-            aria-label={playing ? 'Pause timeline playback' : 'Play timeline progression'}
+            aria-label={playing ? msg.pause : msg.play}
             className="w-8 h-8 inline-flex items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-blue-700 transition-colors cursor-pointer"
           >
             {playing ? (
@@ -73,7 +86,7 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
               htmlFor="timeline-year-slider"
               className="text-xs font-medium text-slate-500 block leading-none mb-0.5"
             >
-              Project Phase Year
+              {msg.phaseYear}
             </label>
             <span
               data-testid="timeline-selected-year"
@@ -84,13 +97,19 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
           </div>
         </div>
 
-        {/* Clean zero-pill unboxed status metadata */}
-        <div className="flex items-center gap-2 text-xs text-slate-600 font-mono">
-          <span>{counts.operational} Operational</span>
+        {/* Clean zero-pill status metadata */}
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 font-mono">
+          <span className="text-emerald-700 font-medium">
+            {counts.operational} {msg.operational}
+          </span>
           <span aria-hidden="true">·</span>
-          <span>{counts.underConstruction} Construction</span>
+          <span className="text-amber-700 font-medium">
+            {counts.underConstruction} {msg.construction}
+          </span>
           <span aria-hidden="true">·</span>
-          <span>{counts.planned} Planned</span>
+          <span className="text-blue-700 font-medium">
+            {counts.planned} {msg.planned}
+          </span>
           {selectedYear !== defaultYear && (
             <>
               <span aria-hidden="true">·</span>
@@ -103,27 +122,36 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
                 className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-800 font-sans font-medium cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                <span>Reset ({defaultYear})</span>
+                <span>
+                  {msg.reset} ({defaultYear})
+                </span>
               </button>
             </>
           )}
         </div>
       </div>
 
-      <input
-        id="timeline-year-slider"
-        type="range"
-        min={minYear}
-        max={maxYear}
-        step={1}
-        value={selectedYear}
-        onChange={(e) => {
-          setPlaying(false);
-          onChangeYear(Number(e.target.value));
-        }}
-        aria-label="Scrub infrastructure timeline year"
-        className="w-full corridor-slider"
-      />
+      <div className="relative flex items-center">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute left-0 h-1.5 rounded-full bg-blue-600"
+          style={{ width: `${progressPct}%` }}
+        />
+        <input
+          id="timeline-year-slider"
+          type="range"
+          min={minYear}
+          max={maxYear}
+          step={1}
+          value={selectedYear}
+          onChange={(e) => {
+            setPlaying(false);
+            onChangeYear(Number(e.target.value));
+          }}
+          aria-label={msg.sliderAria}
+          className="w-full corridor-slider relative z-10"
+        />
+      </div>
 
       <div className="flex items-center justify-between mt-1.5">
         {milestones.map((year) => (

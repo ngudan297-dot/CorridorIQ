@@ -5,6 +5,7 @@ import type {
   InfrastructureProject,
   SourceCitation,
   StationNode,
+  SupportedLanguage,
   TourismDestination,
   TravelTimeComparison,
 } from '../src/types/corridor.ts';
@@ -16,6 +17,7 @@ import type {
   WebResearchDocument,
 } from './researchCore.ts';
 import { computeBoundingBox, haversineKm } from '../src/lib/geospatial.ts';
+import { getLanguageEnglishName } from '../src/lib/i18n.ts';
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -50,8 +52,10 @@ export async function parsePromptLowLatency(input: {
   cities?: string;
   targetHub?: string;
   keywords?: string;
+  language?: SupportedLanguage;
 }): Promise<ParsedResearchIntent> {
   const ai = getAiClient();
+  const langName = getLanguageEnglishName(input.language ?? 'en');
   const rawPrompt = [
     input.prompt ? `Prompt: ${input.prompt}` : '',
     input.cities ? `Cities: ${input.cities}` : '',
@@ -63,10 +67,10 @@ export async function parsePromptLowLatency(input: {
 
   const response = await ai.models.generateContent({
     model: 'gemini-3.1-flash-lite',
-    contents: `Parse this geospatial corridor research request into structured geographic targets and targeted web search queries.\n\n${rawPrompt}`,
+    contents: `Parse this geospatial corridor research request into structured geographic targets and targeted web search queries.\nOutput title in ${langName}.\n\n${rawPrompt}`,
     config: {
       systemInstruction:
-        'You are a geospatial research query planner. Return concise, real-world city names, one primary target hub, research keywords, and 3 targeted search queries covering transit projects, travel times/congestion, and tourism visitor figures.',
+        `You are a geospatial research query planner. Return concise, real-world city names, one primary target hub, research keywords, and 3 targeted search queries covering transit projects, travel times/congestion, and tourism visitor figures. Write the title in ${langName}.`,
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -166,6 +170,7 @@ Include specific opening years, travel time durations in minutes, and concrete v
  */
 export async function structureAndSynthesizeCorridor(params: {
   intent: ParsedResearchIntent;
+  language?: SupportedLanguage;
   geocoded: GeocodedPlace[];
   overpassStations: SpatialStationCandidate[];
   overpassDestinations: SpatialDestinationCandidate[];
@@ -186,6 +191,7 @@ export async function structureAndSynthesizeCorridor(params: {
   isLiveSpatial: boolean;
 }): Promise<CorridorDossier> {
   const ai = getAiClient();
+  const langName = getLanguageEnglishName(params.language ?? 'en');
   const extractionTimestamp = new Date().toISOString();
 
   const allCitations: SourceCitation[] = [
@@ -251,12 +257,13 @@ export async function structureAndSynthesizeCorridor(params: {
     contents: `Extract structured infrastructure projects, transit stations/hubs, tourism destinations with quoted visitor metrics, and travel time comparisons from the spatial + web research below.
 Use real coordinates inside bbox [${bbox.join(', ')}] aligned with the geocoded cities and OSM candidates.
 Always attach real sourceUrls from availableSourceUrls or OSM URLs.
+Write narrative text fields (summary, trafficNote, congestionNote, visitorQuote) in ${langName}, keeping proper place names and mode enum values accurate.
 
 RESEARCH CONTEXT:
 ${JSON.stringify(contextPayload)}`,
     config: {
       systemInstruction:
-        'You are a spatial infrastructure data extractor. Return strictly grounded JSON matching the schema. Every project needs announcedYear, constructionStartYear, and openingYear (between 2010 and 2036). Include both existing baseline corridors and planned/under-construction upgrades.',
+        `You are a spatial infrastructure data extractor. Return strictly grounded JSON matching the schema. Write descriptive text (summary, trafficNote, congestionNote, visitorQuote) in ${langName}. Every project needs announcedYear, constructionStartYear, and openingYear (between 2010 and 2036). Include both existing baseline corridors and planned/under-construction upgrades.`,
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -569,7 +576,7 @@ ${JSON.stringify(contextPayload)}`,
     )}`,
     config: {
       systemInstruction:
-        'You are a senior urban transport planner and tourism geographer. Provide one crisp executive summary (2-3 sentences), 2-3 concrete urban-planning takeaways, and 2-3 tourism evolution takeaways grounded strictly in the provided data.',
+        `You are a senior urban transport planner and tourism geographer. Provide one crisp executive summary (2-3 sentences), 2-3 concrete urban-planning takeaways, and 2-3 tourism evolution takeaways grounded strictly in the provided data. Write every output string clearly in ${langName}.`,
       thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
       responseMimeType: 'application/json',
       responseSchema: {
@@ -647,8 +654,10 @@ export async function chatWithCorridorAnalyst(params: {
   corridor: CorridorDossier;
   selectedYear: number;
   fastMode: boolean;
+  language?: SupportedLanguage;
 }): Promise<{ reply: string; modelUsed: string; citations: { title: string; url: string }[] }> {
   const ai = getAiClient();
+  const langName = getLanguageEnglishName(params.language ?? 'en');
   const modelUsed = params.fastMode ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
 
   const corridorBrief = {
@@ -700,6 +709,7 @@ export async function chatWithCorridorAnalyst(params: {
     config: {
       systemInstruction: `You are CorridorAtlas Analyst, an urban transport planner and tourism spatial researcher.
 Answer user questions strictly grounded in the current map corridor state and selected timeline year (${params.selectedYear}).
+Respond clearly and naturally in ${langName} (unless the user explicitly asks in another language).
 Always reference concrete project timelines, travel time deltas, station centrality/congestion notes, and quoted visitor figures with source URLs when relevant.
 Keep responses crisp, well-structured, and factual.
 

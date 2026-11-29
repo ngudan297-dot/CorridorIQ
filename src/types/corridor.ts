@@ -1,3 +1,13 @@
+export type SupportedLanguage =
+  | 'en'
+  | 'es'
+  | 'fr'
+  | 'pt'
+  | 'de'
+  | 'it'
+  | 'ja'
+  | 'zh';
+
 export type CorridorPhaseStatus =
   | 'operational'
   | 'under_construction'

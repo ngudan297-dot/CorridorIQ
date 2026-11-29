@@ -6,11 +6,13 @@ import {
   validateGeoJSON,
 } from './lib/geospatial.ts';
 import { runServerlessResearchFallback } from './lib/clientResearchFallback.ts';
+import { getInitialLanguage, saveLanguagePreference } from './lib/i18n.ts';
 import type {
   ChatMessage,
   CorridorDossier,
   MapLayerVisibility,
   MapViewportBounds,
+  SupportedLanguage,
 } from './types/corridor.ts';
 import { TopBar } from './components/TopBar.tsx';
 import { ResearchRail } from './components/ResearchRail.tsx';
@@ -30,8 +32,25 @@ function downloadFile(filename: string, content: string, mimeType: string) {
   URL.revokeObjectURL(url);
 }
 
+const STORAGE_KEY = 'corridor-atlas-saved-corridors-v1';
+
 export default function App() {
+  const [language, setLanguage] = useState<SupportedLanguage>(() =>
+    getInitialLanguage()
+  );
   const [corridor, setCorridor] = useState<CorridorDossier>(PRESET_CORRIDORS[0]);
+  const [savedCorridors, setSavedCorridors] = useState<CorridorDossier[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as CorridorDossier[];
+        return Array.isArray(parsed) ? parsed : [];
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  });
   const [selectedYear, setSelectedYear] = useState<number>(
     PRESET_CORRIDORS[0].defaultYear
   );
@@ -44,6 +63,11 @@ export default function App() {
     reachRings: true,
   });
   const [mapBounds, setMapBounds] = useState<MapViewportBounds | null>(null);
+  const [focusCoord, setFocusCoord] = useState<{
+    coordinates: [number, number];
+    label: string;
+    nonce: number;
+  } | null>(null);
   const [railOpen, setRailOpen] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(true);
 
@@ -66,15 +90,25 @@ export default function App() {
     [corridor, selectedYear]
   );
 
+  const handleChangeLanguage = (nextLang: SupportedLanguage) => {
+    setLanguage(nextLang);
+    saveLanguagePreference(nextLang);
+  };
+
   const handleSelectPreset = (preset: CorridorDossier) => {
     setCorridor(preset);
     setSelectedYear(preset.defaultYear);
     setResearchError(null);
     setLastExportSummary(null);
+    setFocusCoord(null);
   };
 
   const handleToggleLayer = (key: keyof MapLayerVisibility) => {
     setActiveLayers((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const handleFocusLocation = (coordinates: [number, number], label: string) => {
+    setFocusCoord({ coordinates, label, nonce: Date.now() });
   };
 
   const handleSubmitResearch = async (params: {
@@ -85,16 +119,7 @@ export default function App() {
   }) => {
     setIsResearching(true);
     setResearchError(null);
-    setResearchStage('Parsing & Geocoding Corridor...');
-
-    const stageTimer1 = setTimeout(
-      () => setResearchStage('Querying Spatial Core & Web Sources...'),
-      1800
-    );
-    const stageTimer2 = setTimeout(
-      () => setResearchStage('Synthesizing with Gemini High Thinking...'),
-      4500
-    );
+    setResearchStage('');
 
     try {
       let dossier: CorridorDossier | undefined;
@@ -104,10 +129,15 @@ export default function App() {
         const res = await fetch('/api/research', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(params),
+          body: JSON.stringify({ ...params, language }),
         });
         const contentType = res.headers.get('content-type') || '';
-        if (res.status === 404 || !contentType.includes('application/json')) {
+        if (
+          res.status === 404 ||
+          res.status === 405 ||
+          res.status === 501 ||
+          !contentType.includes('application/json')
+        ) {
           shouldUseServerless = true;
         } else {
           const data = (await res.json()) as {
@@ -128,14 +158,26 @@ export default function App() {
       }
 
       if (shouldUseServerless) {
-        setResearchStage('Running Client-Direct Open Spatial Core...');
-        dossier = await runServerlessResearchFallback(params);
+        dossier = await runServerlessResearchFallback({ ...params, language });
       }
 
       if (dossier) {
         setCorridor(dossier);
         setSelectedYear(dossier.defaultYear);
         setLastExportSummary(null);
+        setFocusCoord(null);
+        setSavedCorridors((prev) => {
+          const next = [
+            dossier!,
+            ...prev.filter((c) => c.id !== dossier!.id),
+          ].slice(0, 6);
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+          } catch {
+            // Ignore quota errors
+          }
+          return next;
+        });
       }
     } catch (err) {
       setResearchError(
@@ -144,20 +186,22 @@ export default function App() {
           : 'Research pipeline encountered an unexpected error.'
       );
     } finally {
-      clearTimeout(stageTimer1);
-      clearTimeout(stageTimer2);
       setIsResearching(false);
       setResearchStage('');
     }
   };
 
-  const handleExportGeoJSON = () => {
-    const fc = aggregateVisibleMapToGeoJSON({
+  const handleBuildGeoJSON = () => {
+    return aggregateVisibleMapToGeoJSON({
       corridor,
       selectedYear,
       activeLayers,
       mapBounds,
     });
+  };
+
+  const handleExportGeoJSON = () => {
+    const fc = handleBuildGeoJSON();
     const validation = validateGeoJSON(fc);
     if (!validation.valid) {
       setResearchError(`GeoJSON validation warning: ${validation.errors[0]}`);
@@ -183,6 +227,7 @@ export default function App() {
     const payload = {
       exportedAt: new Date().toISOString(),
       selectedYear,
+      language,
       activeLayers,
       corridor,
       filteredForYear: filtered,
@@ -212,6 +257,8 @@ export default function App() {
         onExportGeoJSON={handleExportGeoJSON}
         drawerOpen={drawerOpen}
         onToggleDrawer={() => setDrawerOpen((o) => !o)}
+        language={language}
+        onChangeLanguage={handleChangeLanguage}
       />
 
       <main className="flex-1 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden relative">
@@ -223,6 +270,10 @@ export default function App() {
           researchStage={researchStage}
           researchError={researchError}
           activeLayers={activeLayers}
+          savedCorridors={savedCorridors}
+          activeCorridorId={corridor.id}
+          language={language}
+          onSelectSavedCorridor={handleSelectPreset}
           onToggleLayer={handleToggleLayer}
           onSubmitResearch={handleSubmitResearch}
           isOpen={railOpen}
@@ -234,6 +285,8 @@ export default function App() {
             corridor={corridor}
             filtered={filtered}
             activeLayers={activeLayers}
+            focusCoord={focusCoord}
+            language={language}
             onBoundsChange={setMapBounds}
           />
 
@@ -246,6 +299,7 @@ export default function App() {
                 selectedYear={selectedYear}
                 defaultYear={corridor.defaultYear}
                 onChangeYear={setSelectedYear}
+                language={language}
                 counts={filtered.counts}
               />
             </div>
@@ -257,9 +311,12 @@ export default function App() {
             corridor={corridor}
             filtered={filtered}
             selectedYear={selectedYear}
+            language={language}
             onChangeYear={setSelectedYear}
             onExportGeoJSON={handleExportGeoJSON}
+            onBuildGeoJSON={handleBuildGeoJSON}
             onExportJSON={handleExportJSON}
+            onFocusLocation={handleFocusLocation}
             lastExportSummary={lastExportSummary}
             chatMessages={currentChatMessages}
             onAppendChatMessage={handleAppendChatMessage}

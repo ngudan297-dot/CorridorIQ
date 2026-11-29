@@ -1,11 +1,17 @@
 import React, { useRef, useState } from 'react';
 import { Send, Loader2, ExternalLink } from 'lucide-react';
-import type { ChatMessage, CorridorDossier } from '../types/corridor.ts';
+import type {
+  ChatMessage,
+  CorridorDossier,
+  SupportedLanguage,
+} from '../types/corridor.ts';
 import { buildServerlessChatReply } from '../lib/clientResearchFallback.ts';
+import { getMessages } from '../lib/i18n.ts';
 
 interface CorridorChatProps {
   corridor: CorridorDossier;
   selectedYear: number;
+  language: SupportedLanguage;
   messages: ChatMessage[];
   onAppendMessage: (msg: ChatMessage) => void;
 }
@@ -13,9 +19,11 @@ interface CorridorChatProps {
 export const CorridorChat: React.FC<CorridorChatProps> = ({
   corridor,
   selectedYear,
+  language,
   messages,
   onAppendMessage,
 }) => {
+  const msg = getMessages(language).chat;
   const [input, setInput] = useState('');
   const [fastMode, setFastMode] = useState(false);
   const [sending, setSending] = useState(false);
@@ -23,9 +31,9 @@ export const CorridorChat: React.FC<CorridorChatProps> = ({
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const suggestedPrompts = [
-    `What changes in ${corridor.targetHub} by ${selectedYear}?`,
-    'Which station faces the highest traffic congestion?',
-    'Summarize quoted tourism visitor metrics and rail time savings.',
+    msg.suggested1(corridor.targetHub, selectedYear),
+    msg.suggested2,
+    msg.suggested3,
   ];
 
   const sendMessage = async (textToSend: string) => {
@@ -60,21 +68,30 @@ export const CorridorChat: React.FC<CorridorChatProps> = ({
           corridor,
           selectedYear,
           fastMode,
+          language,
         }),
       });
       const contentType = res.headers.get('content-type') || '';
-      if (res.status === 404 || !contentType.includes('application/json')) {
+      if (
+        res.status === 404 ||
+        res.status === 405 ||
+        res.status === 501 ||
+        !contentType.includes('application/json')
+      ) {
         const reply = buildServerlessChatReply({
           question: trimmed,
           corridor,
           selectedYear,
+          language,
         });
         onAppendMessage({
           id: `a-${Date.now()}`,
           role: 'assistant',
           content: reply,
           modelUsed: 'Serverless Spatial Grounding',
-          citations: corridor.citations.slice(0, 3).map((c) => ({ title: c.title, url: c.url })),
+          citations: corridor.citations
+            .slice(0, 3)
+            .map((c) => ({ title: c.title, url: c.url })),
           timestamp: new Date().toISOString(),
         });
         return;
@@ -102,13 +119,16 @@ export const CorridorChat: React.FC<CorridorChatProps> = ({
           question: trimmed,
           corridor,
           selectedYear,
+          language,
         });
         onAppendMessage({
           id: `a-${Date.now()}`,
           role: 'assistant',
           content: reply,
           modelUsed: 'Serverless Spatial Grounding',
-          citations: corridor.citations.slice(0, 3).map((c) => ({ title: c.title, url: c.url })),
+          citations: corridor.citations
+            .slice(0, 3)
+            .map((c) => ({ title: c.title, url: c.url })),
           timestamp: new Date().toISOString(),
         });
       } else {
@@ -132,7 +152,7 @@ export const CorridorChat: React.FC<CorridorChatProps> = ({
       {/* Mode selector bar */}
       <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-slate-600">
-          Reasoning Mode
+          {msg.modeLabel}
         </span>
         <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg">
           <button
@@ -144,7 +164,7 @@ export const CorridorChat: React.FC<CorridorChatProps> = ({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Deep (High Thinking)
+            {msg.modeDeep}
           </button>
           <button
             type="button"
@@ -155,7 +175,7 @@ export const CorridorChat: React.FC<CorridorChatProps> = ({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Fast (Flash Lite)
+            {msg.modeFast}
           </button>
         </div>
       </div>
@@ -169,7 +189,11 @@ export const CorridorChat: React.FC<CorridorChatProps> = ({
         {messages.length === 0 && (
           <div className="space-y-3">
             <p className="text-xs text-slate-600 leading-relaxed">
-              Ask follow-up questions grounded in <strong className="font-semibold text-slate-900">{corridor.title}</strong> ({selectedYear} phase view), including travel times, hub congestion, and quoted visitor figures.
+              {msg.introPrefix}{' '}
+              <strong className="font-semibold text-slate-900">
+                {corridor.title}
+              </strong>{' '}
+              ({msg.introMiddle} {selectedYear})
             </p>
             <div className="space-y-1.5">
               {suggestedPrompts.map((q) => (
@@ -186,28 +210,28 @@ export const CorridorChat: React.FC<CorridorChatProps> = ({
           </div>
         )}
 
-        {messages.map((msg) => (
+        {messages.map((m) => (
           <div
-            key={msg.id}
+            key={m.id}
             className={`flex flex-col ${
-              msg.role === 'user' ? 'items-end' : 'items-start'
+              m.role === 'user' ? 'items-end' : 'items-start'
             }`}
           >
             <div
               className={`max-w-[90%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
-                msg.role === 'user'
+                m.role === 'user'
                   ? 'bg-slate-900 text-white'
                   : 'bg-slate-50 border border-slate-200 text-slate-800'
               }`}
             >
-              {msg.content}
+              {m.content}
             </div>
-            {msg.role === 'assistant' && (
+            {m.role === 'assistant' && (
               <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                {msg.modelUsed && (
-                  <span className="font-mono">{msg.modelUsed}</span>
+                {m.modelUsed && (
+                  <span className="font-mono">{m.modelUsed}</span>
                 )}
-                {msg.citations?.slice(0, 2).map((c) => (
+                {m.citations?.slice(0, 2).map((c) => (
                   <a
                     key={c.url}
                     href={c.url}
@@ -227,11 +251,7 @@ export const CorridorChat: React.FC<CorridorChatProps> = ({
         {sending && (
           <div className="flex items-center gap-2 text-xs text-slate-500">
             <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-            <span>
-              {fastMode
-                ? 'Analyzing with Gemini 3.1 Flash Lite...'
-                : 'Synthesizing with Gemini 4 Hydrogen (High Thinking)...'}
-            </span>
+            <span>{fastMode ? msg.thinkingFast : msg.thinkingDeep}</span>
           </div>
         )}
 
@@ -254,20 +274,20 @@ export const CorridorChat: React.FC<CorridorChatProps> = ({
         className="p-3 border-t border-slate-200 bg-white flex items-center gap-2"
       >
         <label htmlFor="corridor-chat-input" className="sr-only">
-          Ask about this corridor
+          {msg.inputPlaceholder}
         </label>
         <input
           id="corridor-chat-input"
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask about rail timings, hubs, or visitors..."
+          placeholder={msg.inputPlaceholder}
           className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600"
         />
         <button
           type="submit"
           disabled={sending || !input.trim()}
-          aria-label="Send chat message"
+          aria-label={msg.sendAria}
           className="px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
         >
           <Send className="w-3.5 h-3.5" aria-hidden="true" />

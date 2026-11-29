@@ -8,6 +8,7 @@ import type {
   ReachRing,
   ResearchEngineTag,
   SourceCitation,
+  SupportedLanguage,
 } from '../src/types/corridor.ts';
 
 export interface GeocodedPlace {
@@ -143,7 +144,8 @@ async function fetchWithTimeout(
  * Web Search via SearXNG (?format=json) when configured, with Wikipedia OpenSearch fallback.
  */
 export async function searchOpenWeb(
-  queries: string[]
+  queries: string[],
+  language: SupportedLanguage = 'en'
 ): Promise<{ docs: WebResearchDocument[]; searchEngineLabel: string; extractorLabel: string }> {
   const searxBase = process.env.SEARXNG_URL?.trim();
   const crawl4aiBase = process.env.CRAWL4AI_URL?.trim();
@@ -157,7 +159,7 @@ export async function searchOpenWeb(
     for (const q of queries.slice(0, 3)) {
       try {
         const res = await fetchWithTimeout(
-          `${searxBase.replace(/\/$/, '')}/search?q=${encodeURIComponent(q)}&format=json`,
+          `${searxBase.replace(/\/$/, '')}/search?q=${encodeURIComponent(q)}&format=json&language=${encodeURIComponent(language)}`,
           {},
           6000
         );
@@ -186,11 +188,14 @@ export async function searchOpenWeb(
     }
   }
 
-  // Open-source Wikipedia API fallback when SearXNG is unavailable or returned few results
-  if (docs.length < 3) {
+  // Open-source Wikipedia API fallback (selected language first, then English if needed)
+  const wikiLangs = language === 'en' ? ['en'] : [language, 'en'];
+  for (const wikiLang of wikiLangs) {
+    if (docs.length >= 4) break;
     for (const q of queries.slice(0, 3)) {
+      if (docs.length >= 5) break;
       try {
-        const wikiUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+        const wikiUrl = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
           q
         )}&format=json&srlimit=3`;
         const res = await fetchWithTimeout(wikiUrl, {}, 5000);
@@ -201,7 +206,7 @@ export async function searchOpenWeb(
             };
           };
           for (const item of data.query?.search ?? []) {
-            const pageUrl = `https://en.wikipedia.org/wiki/${encodeURIComponent(
+            const pageUrl = `https://${wikiLang}.wikipedia.org/wiki/${encodeURIComponent(
               item.title.replace(/ /g, '_')
             )}`;
             if (seenUrls.has(pageUrl)) continue;
@@ -212,9 +217,9 @@ export async function searchOpenWeb(
               .replace(/\s+/g, ' ')
               .trim();
             docs.push({
-              title: `${item.title} — Wikipedia`,
+              title: `${item.title} — Wikipedia (${wikiLang.toUpperCase()})`,
               url: pageUrl,
-              domain: 'en.wikipedia.org',
+              domain: `${wikiLang}.wikipedia.org`,
               snippet: cleanSnippet,
               markdown: cleanSnippet,
               extractionTimestamp: new Date().toISOString(),
@@ -296,7 +301,8 @@ export async function searchOpenWeb(
  * Geocodes cities and target hub worldwide using OpenStreetMap Nominatim.
  */
 export async function geocodeEntities(
-  places: string[]
+  places: string[],
+  language: SupportedLanguage = 'en'
 ): Promise<GeocodedPlace[]> {
   const results: GeocodedPlace[] = [];
   for (const place of places.slice(0, 5)) {
@@ -305,7 +311,7 @@ export async function geocodeEntities(
     try {
       const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
         trimmed
-      )}&limit=1`;
+      )}&limit=1&accept-language=${encodeURIComponent(language)},en;q=0.8`;
       const res = await fetchWithTimeout(url, {}, 5500);
       if (res.ok) {
         const arr = (await res.json()) as {
