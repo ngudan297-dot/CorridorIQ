@@ -1,0 +1,8 @@
+{
+  "name": "CorridorAtlas",
+  "description": "Global geospatial research, transit corridor mapping, and AI urban-planning synthesis workbench powered by MapLibre GL JS, open spatial engines, and Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
